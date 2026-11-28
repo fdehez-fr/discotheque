@@ -185,8 +185,8 @@ async function mbSearchBarcode(code) {
   return (d.releases || []).map(summarize);
 }
 const GENRE_RULES = [
-  [/soundtrack|score/, "Bande originale"], [/hip.?hop|rap|trip hop|boom bap/, "Hip-hop"], [/jazz|bebop|bop|swing/, "Jazz"],
-  [/soul|r&b|rhythm and blues|funk|motown|neo soul|disco/, "Soul / R&B"], [/reggae|dub|ska/, "Reggae"], [/blues/, "Blues"],
+  [/soundtrack|score|stage & screen/, "Bande originale"], [/hip.?hop|rap|trip hop|boom bap/, "Hip-hop"], [/jazz|bebop|bop|swing/, "Jazz"],
+  [/soul|r&b|rhythm (and|&) blues|funk|motown|neo soul|disco/, "Soul / R&B"], [/reggae|dub|ska/, "Reggae"], [/blues/, "Blues"],
   [/shoegaze|indie|alternative|post.punk|dream pop|art rock/, "Indie / Alternatif"], [/psychedel|electronic|house|techno|ambient|synth/, "Psyché / Électro"],
   [/rock|punk|grunge|metal/, "Rock"], [/chanson|french pop|variété/, "Chanson"], [/classical|baroque|opera/, "Classique"], [/pop/, "Pop"]
 ];
@@ -220,6 +220,37 @@ async function findOfficialCover(artist, title) {
   }
   return null;
 }
+
+/* ---------------- Discogs (lien collé, sans compte) ---------------- */
+function discogsIdFrom(text) {
+  const t = String(text || "").trim();
+  let m = t.match(/discogs\.com\/(?:[a-z]{2}\/)?(release|master)\/(\d+)/i);
+  if (m) return { kind: m[1].toLowerCase(), id: m[2] };
+  m = t.match(/^\[?r?(\d{3,})\]?$/i);
+  if (m) return { kind: "release", id: m[1] };
+  return null;
+}
+const dcName = s => String(s || "").replace(/\s\(\d+\)$/, "").replace(/\*$/, "").trim();
+async function discogsDetails(ref) {
+  const url = `https://api.discogs.com/${ref.kind === "master" ? "masters" : "releases"}/${ref.id}`;
+  const r = await fetch(url, { headers: { Accept: "application/json" } });
+  if (r.status === 404) throw new Error("introuvable");
+  if (r.status === 429) throw new Error("trop de demandes, réessayez dans une minute");
+  if (!r.ok) throw new Error("Discogs " + r.status);
+  const d = await r.json();
+  const artist = (d.artists || []).map((a, i, arr) => dcName(a.anv || a.name) + (i < arr.length - 1 ? (a.join && a.join !== "," ? " " + a.join + " " : ", ") : "")).join("").replace(/\s+/g, " ").trim();
+  const tracks = (d.tracklist || []).filter(t => !t.type_ || t.type_ === "track").map(t => t.title).filter(Boolean);
+  const year = d.year || parseInt(String(d.released || "").slice(0, 4), 10) || null;
+  const genre = mapGenre([...(d.styles || []), ...(d.genres || [])].map(name => ({ name })));
+  const label = (d.labels || [])[0] ? dcName(d.labels[0].name) : "";
+  const barcode = ((d.identifiers || []).find(i => i.type === "Barcode") || {}).value || "";
+  const imgs = d.images || [];
+  const img = (imgs.find(i => i.type === "primary") || imgs[0] || {}).uri || null;
+  const unofficial = (d.formats || []).some(f => (f.descriptions || []).some(x => /unofficial/i.test(x)));
+  const notes = [unofficial ? "Édition non officielle." : "", String(d.notes || "").split("\n")[0].slice(0, 200).replace(/([^.!?])$/, "$1."), `Source : Discogs ${ref.kind} ${ref.id}.`].filter(Boolean).join(" ");
+  return { artist, title: d.title || "", year: year || null, genre, label, barcode: barcode.replace(/\D/g, ""), tracks, cover: img, notes };
+}
+function discogsSearchUrl(q) { return "https://www.discogs.com/search/?type=release&q=" + encodeURIComponent(q); }
 
 /* ---------------- code-barres ---------------- */
 async function readBarcode(file) {
@@ -408,19 +439,26 @@ function openForm(existing) {
   const findTitle = el("input", { class: "in", placeholder: "Album", value: existing && !existing.to_identify ? existing.title || "" : "" });
   const findCode = el("input", { class: "in", inputmode: "numeric", placeholder: "Code-barres (chiffres)" });
   const codeFile = el("input", { type: "file", accept: "image/*", class: "hidden" });
+  const findDiscogs = el("input", { class: "in", placeholder: "Lien de la page Discogs (https://www.discogs.com/…/release/…)" });
   let mode = "name";
   const tabs = el("div", { class: "tabs" });
   const rowName = el("div", { class: "row" }, findArtist, findTitle, el("button", { class: "btn", type: "button", onclick: () => doSearch() }, "Chercher"));
   const rowCode = el("div", { class: "row" }, findCode,
     el("button", { class: "btn", type: "button", onclick: () => codeFile.click() }, "Photo du code-barres"),
     el("button", { class: "btn", type: "button", onclick: () => doSearch() }, "Chercher"), codeFile);
+  const rowDiscogs = el("div", { class: "row" }, findDiscogs,
+    el("button", { class: "btn", type: "button", onclick: () => doDiscogs() }, "Récupérer la fiche"),
+    el("a", { class: "btn", href: "https://www.discogs.com/search/?type=release", target: "_blank", rel: "noopener", onclick: e => { const q = [f.artist.value, f.title.value].join(" ").trim(); if (q) e.currentTarget.href = discogsSearchUrl(q); } }, "Ouvrir Discogs"));
   const setMode = m => {
     mode = m;
     tabs.replaceChildren(
       el("button", { type: "button", class: m === "name" ? "on" : "", onclick: () => setMode("name") }, "Par artiste et album"),
-      el("button", { type: "button", class: m === "code" ? "on" : "", onclick: () => setMode("code") }, "Par code-barres"));
-    rowName.classList.toggle("hidden", m !== "name"); rowCode.classList.toggle("hidden", m !== "code");
+      el("button", { type: "button", class: m === "code" ? "on" : "", onclick: () => setMode("code") }, "Par code-barres"),
+      el("button", { type: "button", class: m === "discogs" ? "on" : "", onclick: () => setMode("discogs") }, "Par lien Discogs"));
+    rowName.classList.toggle("hidden", m !== "name"); rowCode.classList.toggle("hidden", m !== "code"); rowDiscogs.classList.toggle("hidden", m !== "discogs");
   };
+  findDiscogs.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); doDiscogs(); } });
+  findDiscogs.addEventListener("paste", () => setTimeout(() => { if (discogsIdFrom(findDiscogs.value)) doDiscogs(); }, 50));
   [findArtist, findTitle, findCode].forEach(i => i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); doSearch(); } }));
   codeFile.addEventListener("change", async () => {
     const file = codeFile.files[0]; codeFile.value = ""; if (!file) return;
@@ -435,7 +473,12 @@ function openForm(existing) {
     results.replaceChildren(el("span", { class: "busy" }, el("span", { class: "spin" }), "Recherche sur MusicBrainz…"));
     try {
       const list = mode === "code" ? await mbSearchBarcode(code) : await mbSearchText(findArtist.value.trim(), findTitle.value.trim());
-      if (!list.length) return results.replaceChildren(el("p", { class: "warn", text: "Rien trouvé. Essayez une autre orthographe, ou remplissez la fiche à la main." }));
+      if (!list.length) {
+        const q = mode === "code" ? code : [findArtist.value, findTitle.value].join(" ").trim();
+        return results.replaceChildren(el("p", { class: "warn" }, "Rien trouvé sur MusicBrainz (fréquent pour les éditions rares ou non officielles). ",
+          el("a", { href: discogsSearchUrl(q), target: "_blank", rel: "noopener", style: "color:inherit" }, "Chercher sur Discogs"),
+          ", copiez le lien de la bonne édition puis collez-le dans l'onglet « Par lien Discogs »."));
+      }
       results.replaceChildren(...list.map(r => {
         const img = el("img", { src: `https://coverartarchive.org/release/${r.id}/front-250`, alt: "", loading: "lazy" });
         img.onerror = () => img.replaceWith(el("div", { class: "noimg" }));
@@ -444,21 +487,31 @@ function openForm(existing) {
       }));
     } catch (e) { results.replaceChildren(el("p", { class: "warn", text: "MusicBrainz ne répond pas (connexion ?). Vous pouvez remplir la fiche à la main." })); }
   }
+  async function doDiscogs() {
+    const ref = discogsIdFrom(findDiscogs.value);
+    if (!ref) return results.replaceChildren(el("p", { class: "warn", text: "Collez le lien d'une page Discogs « release » (ou « master »)." }));
+    results.replaceChildren(el("span", { class: "busy" }, el("span", { class: "spin" }), "Récupération sur Discogs…"));
+    try { fill(await discogsDetails(ref), "Discogs"); }
+    catch (e) { results.replaceChildren(el("p", { class: "warn", text: "Discogs : " + (e.message || "pas de réponse") + "." })); }
+  }
+  function fill(d, source) {
+    if (d.artist) f.artist.value = d.artist;
+    if (d.title) f.title.value = d.title;
+    if (d.year) f.year.value = d.year;
+    if (d.genre) f.genre.value = d.genre;
+    if (d.label) f.label.value = d.label;
+    if (d.barcode) f.barcode.value = d.barcode;
+    if (d.tracks && d.tracks.length) { f.tracks.value = d.tracks.join("\n"); tracksChecked = true; }
+    if (d.notes && !f.notes.value.trim()) f.notes.value = d.notes;
+    if (d.cover && !pendingBlob) { if (coverUrl && !/coverartarchive|discogs/.test(coverUrl)) photoUrl = photoUrl || coverUrl; coverUrl = d.cover; showCover(); }
+    f.toIdentify.checked = false;
+    results.replaceChildren(el("p", { class: "note", text: `Fiche remplie avec ${source}. Vous pouvez tout corriger ci-dessous avant d'enregistrer.` }));
+    checkDup();
+  }
   async function pick(r) {
     results.replaceChildren(el("span", { class: "busy" }, el("span", { class: "spin" }), "Récupération des infos…"));
     try {
-      const d = await mbDetails(r.id);
-      if (d.artist) f.artist.value = d.artist;
-      if (d.title) f.title.value = d.title;
-      if (d.year) f.year.value = d.year;
-      if (d.genre) f.genre.value = d.genre;
-      if (d.label) f.label.value = d.label;
-      if (d.barcode) f.barcode.value = d.barcode;
-      if (d.tracks.length) { f.tracks.value = d.tracks.join("\n"); tracksChecked = true; }
-      if (d.cover && !pendingBlob) { if (coverUrl && !/coverartarchive/.test(coverUrl)) photoUrl = photoUrl || coverUrl; coverUrl = d.cover; showCover(); }
-      f.toIdentify.checked = false;
-      results.replaceChildren(el("p", { class: "note", text: "Fiche remplie avec MusicBrainz. Vous pouvez tout corriger ci-dessous avant d'enregistrer." }));
-      checkDup();
+      fill(await mbDetails(r.id), "MusicBrainz");
     } catch { results.replaceChildren(el("p", { class: "warn", text: "Impossible de récupérer cette fiche. Réessayez." })); }
   }
 
@@ -507,7 +560,7 @@ function openForm(existing) {
     el("h2", { text: editing ? "Modifier la fiche" : "Ajouter un disque" }),
     el("div", { class: "finder" },
       el("div", { class: "note", style: "margin-top:0", text: editing ? "Compléter automatiquement (facultatif) :" : "Retrouver le disque pour remplir la fiche automatiquement :" }),
-      tabs, rowName, rowCode, results),
+      tabs, rowName, rowCode, rowDiscogs, results),
     el("div", { class: "fgrid" },
       el("div", {}, drop, fileIn,
         el("div", { class: "coverbtns" }, officialBtn, photoUrl ? photoBackBtn : null, removeCoverBtn),
@@ -579,7 +632,7 @@ function openMenu() {
     el("button", { class: "btn", onclick: () => { close(); refresh().then(() => toast("Liste à jour")); } }, "Actualiser"),
     REMOTE && state.email ? el("p", { class: "note", text: "Connecté : " + state.email }) : null,
     REMOTE && state.email ? el("button", { class: "btn danger", onclick: async () => { await sb.auth.signOut(); location.reload(); } }, "Se déconnecter") : null,
-    el("p", { class: "note", text: "Infos et pochettes : MusicBrainz et Cover Art Archive." })), true);
+    el("p", { class: "note", text: "Infos et pochettes : MusicBrainz, Cover Art Archive et Discogs." })), true);
 }
 function exportJson() {
   const blob = new Blob([JSON.stringify(state.albums, null, 1)], { type: "application/json" });
