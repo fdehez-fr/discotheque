@@ -241,7 +241,7 @@ async function discogsDetails(ref) {
   const artist = (d.artists || []).map((a, i, arr) => dcName(a.anv || a.name) + (i < arr.length - 1 ? (a.join && a.join !== "," ? " " + a.join + " " : ", ") : "")).join("").replace(/\s+/g, " ").trim();
   const tracks = (d.tracklist || []).filter(t => !t.type_ || t.type_ === "track").map(t => t.title).filter(Boolean);
   const year = d.year || parseInt(String(d.released || "").slice(0, 4), 10) || null;
-  const genre = mapGenre([...(d.styles || []), ...(d.genres || [])].map(name => ({ name })));
+  const genre = mapDiscogsGenre(d.genres, d.styles);
   const label = (d.labels || [])[0] ? dcName(d.labels[0].name) : "";
   const barcode = ((d.identifiers || []).find(i => i.type === "Barcode") || {}).value || "";
   const imgs = d.images || [];
@@ -249,6 +249,26 @@ async function discogsDetails(ref) {
   const unofficial = (d.formats || []).some(f => (f.descriptions || []).some(x => /unofficial/i.test(x)));
   const notes = [unofficial ? "Édition non officielle." : "", String(d.notes || "").split("\n")[0].slice(0, 200).replace(/([^.!?])$/, "$1."), `Source : Discogs ${ref.kind} ${ref.id}.`].filter(Boolean).join(" ");
   return { artist, title: d.title || "", year: year || null, genre, label, barcode: barcode.replace(/\D/g, ""), tracks, cover: img, notes };
+}
+function mapDiscogsGenre(genres, styles) {
+  const g = (genres || []).map(x => String(x).toLowerCase()), st = (styles || []).map(x => String(x).toLowerCase());
+  const has = k => g.includes(k);
+  if (has("stage & screen")) return "Bande originale";
+  if (has("hip hop")) return "Hip-hop";
+  if (has("funk / soul")) return "Soul / R&B";
+  if (has("jazz")) return "Jazz";
+  if (has("reggae")) return "Reggae";
+  if (has("blues")) return "Blues";
+  if (has("rock")) {
+    if (st.some(x => /psychedelic|space rock/.test(x))) return "Psyché / Électro";
+    if (st.some(x => /indie|shoegaze|post-punk|dream pop|lo-fi|britpop/.test(x))) return "Indie / Alternatif";
+    return "Rock";
+  }
+  if (has("electronic")) return "Psyché / Électro";
+  if (has("pop")) return "Pop";
+  if (has("classical")) return "Classique";
+  if (has("folk, world, & country")) return "Chanson";
+  return "";
 }
 function discogsSearchUrl(q) { return "https://www.discogs.com/search/?type=release&q=" + encodeURIComponent(q); }
 
@@ -498,7 +518,7 @@ function openForm(existing) {
     if (d.artist) f.artist.value = d.artist;
     if (d.title) f.title.value = d.title;
     if (d.year) f.year.value = d.year;
-    if (d.genre) f.genre.value = d.genre;
+    if (d.genre && !f.genre.value.trim()) f.genre.value = d.genre;
     if (d.label) f.label.value = d.label;
     if (d.barcode) f.barcode.value = d.barcode;
     if (d.tracks && d.tracks.length) { f.tracks.value = d.tracks.join("\n"); tracksChecked = true; }
